@@ -18,6 +18,10 @@ function drawIcon(g,t,s){g.save();g.scale(s/48,s/48);g.fillStyle=TYPES[t][1];g.b
  g.restore()}
 const ICON={};for(const t in TYPES){const c=document.createElement('canvas');c.width=c.height=96;drawIcon(c.getContext('2d'),t,96);ICON[t]=c.toDataURL()}
 
+/* icone centrate nel cerchio: coordinate in larghezza pagina = 1000 */
+function layout(p){const t=[...new Set(p.els.map(e=>e.type))],s=38,cols=Math.min(3,t.length),rows=Math.ceil(t.length/3);
+ return t.map((type,i)=>{const n=Math.min(cols,t.length-Math.floor(i/3)*3);return{type,s,x:p.x-n*s/2+(i%3)*s+1,y:p.y-rows*s/2+Math.floor(i/3)*s+1}})}
+
 /* archivio sul dispositivo */
 let idb;
 const open=()=>new Promise((ok,ko)=>{const r=indexedDB.open('cantiere',1);r.onupgradeneeded=()=>{r.result.createObjectStore('projects',{keyPath:'id'});r.result.createObjectStore('files')};r.onsuccess=()=>ok(r.result);r.onerror=()=>ko(r.error)});
@@ -59,7 +63,7 @@ function materials(){const m={};all().forEach(({e})=>{const q=num(e.qty)*(e.type
 /* viste */
 async function home(){await flush();P=null;pdf=null;sel=null;sheet();
  const list=(await tx('projects','readonly',s=>s.getAll())).sort((a,b)=>b.created-a.created);
- $('#bar').innerHTML='<h1>Le mie boutique</h1><button data-a="importAll">Importa backup</button>'+(list.length?'<button data-a="exportAll">Backup di tutto</button>':'');
+ $('#bar').innerHTML='<h1>Le mie boutique <span class="mute">v2</span></h1><button data-a="importAll">Importa backup</button>'+(list.length?'<button data-a="exportAll">Backup di tutto</button>':'');
  $('#view').innerHTML=`<div class="card"><h2 style="margin-top:0">Nuova boutique</h2><div class="row"><label>Nome<input id="nName"></label><label>Riferimento<input id="nRef"></label></div><p><label>Pianta in PDF<input id="nPdf" type="file" accept="application/pdf,.pdf"></label></p><button class="pri" data-a="create">Crea</button></div>`+
  (list.map(p=>`<div class="card row"><div style="flex:1"><strong>${esc(p.name)}</strong><div class="mute">${esc(p.ref)} · ${p.points.length} punti${p.backup?' · backup '+new Date(p.backup).toLocaleDateString('it-IT'):' · nessun backup'}</div></div><button class="pri" data-a="open" data-id="${esc(p.id)}">Apri</button></div>`).join('')||'<p class="mute">Ancora nessuna boutique. I dati restano su questo dispositivo.</p>')}
 async function readPdf(buf){return pdfjsLib.getDocument({data:new Uint8Array(buf.slice(0)),isEvalSupported:false}).promise}
@@ -82,20 +86,32 @@ async function drawPlan(){const st=$('#stage'),box=$('#plan');if(!st||!pdf)retur
  const base=pg.getViewport({scale:1}),cssW=Math.max(280,box.clientWidth-2)*zoom,cssH=cssW*base.height/base.width;
  let s=cssW*Math.min(devicePixelRatio||1,2)/base.width;s=Math.min(s,Math.sqrt(14e6/(base.width*base.height)));
  const vp=pg.getViewport({scale:s}),c=document.createElement('canvas');c.width=vp.width;c.height=vp.height;
- st.style.width=cssW+'px';st.style.height=cssH+'px';st.className=mode==='draw'?'draw':'';st.dataset.h=1000*base.height/base.width;st.replaceChildren(c);markers();
+ st.style.width=cssW+'px';st.style.height=cssH+'px';st.className=mode==='draw'?'draw':'';st.dataset.h=1000*base.height/base.width;st.querySelectorAll('canvas').forEach(o=>o.width=o.height=0);st.replaceChildren(c);markers();
  await pg.render({canvasContext:c.getContext('2d'),viewport:vp}).promise}
+/* zoom che tiene fermo il punto (cx,cy) dello schermo */
+function setZoom(z,cx,cy){const box=$('#plan'),st=$('#stage');if(!box||!st.offsetWidth)return;z=Math.min(6,Math.max(1,z));
+ const a=st.getBoundingClientRect(),fx=(cx-a.left)/a.width,fy=(cy-a.top)/a.height,k=z/zoom,w=a.width*k,h=a.height*k;zoom=z;
+ st.style.width=w+'px';st.style.height=h+'px';const b=st.getBoundingClientRect();box.scrollLeft+=b.left+fx*w-cx;box.scrollTop+=b.top+fy*h-cy}
+let pinch=null,pinched=0;
+const two=e=>{const[a,b]=e.touches;return{d:Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY),x:(a.clientX+b.clientX)/2,y:(a.clientY+b.clientY)/2}};
+document.addEventListener('touchstart',e=>{if(e.touches.length===2&&e.target.closest('#plan')){e.preventDefault();pinch=two(e);pinched=Date.now();const s=$('#stage svg');s?.querySelectorAll('polyline').forEach(l=>l.remove());s?.onpointercancel()}},{passive:false});
+document.addEventListener('touchmove',e=>{if(!pinch||e.touches.length<2)return;e.preventDefault();const n=two(e),box=$('#plan');setZoom(zoom*n.d/pinch.d,pinch.x,pinch.y);box.scrollLeft-=n.x-pinch.x;box.scrollTop-=n.y-pinch.y;pinch=n;pinched=Date.now()},{passive:false});
+const endPinch=e=>{if(pinch&&e.touches.length<2){pinch=null;pinched=Date.now();drawPlan()}};
+document.addEventListener('touchend',endPinch);document.addEventListener('touchcancel',endPinch);
+document.addEventListener('gesturestart',e=>{if(e.target.closest('#plan'))e.preventDefault()});
+
 /* coordinate: larghezza pagina = 1000 */
 function markers(){const st=$('#stage');if(!st)return;st.querySelector('svg')?.remove();const H=+st.dataset.h,ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox',`0 0 1000 ${H}`);
- svg.innerHTML=P.points.filter(p=>p.page===page).map(p=>{const types=[...new Set(p.els.map(e=>e.type))];return`<g data-id="${p.id}"><circle cx="${p.x}" cy="${p.y}" r="${p.r}" fill="#1f5fbf18" stroke="${p.done?'#1d7a4a':'#e0245e'}" stroke-width="2.5"/>
-  <text x="${p.x-p.r}" y="${p.y-p.r}" font-size="22" font-weight="700" fill="#e0245e" stroke="#fff" stroke-width="4" paint-order="stroke">${esc(p.label)}</text>${types.map((t,i)=>`<image href="${ICON[t]}" x="${p.x-p.r+i*22}" y="${p.y+p.r}" width="20" height="20"/>`).join('')}</g>`}).join('');
+ svg.innerHTML=P.points.filter(p=>p.page===page).map(p=>{return`<g data-id="${p.id}"><circle cx="${p.x}" cy="${p.y}" r="${p.r}" fill="#1f5fbf18" stroke="${p.done?'#1d7a4a':'#e0245e'}" stroke-width="2.5"/>
+  <text x="${p.x-p.r}" y="${p.y-p.r}" font-size="22" font-weight="700" fill="#e0245e" stroke="#fff" stroke-width="4" paint-order="stroke">${esc(p.label)}</text>${layout(p).map(i=>`<image href="${ICON[i.type]}" x="${i.x}" y="${i.y}" width="${i.s-2}" height="${i.s-2}"/>`).join('')}</g>`}).join('');
  st.append(svg);let pts=null,line=null;
  const pos=e=>{const r=svg.getBoundingClientRect();return[(e.clientX-r.left)*1000/r.width,(e.clientY-r.top)*H/r.height]};
- svg.onpointerdown=e=>{if(mode!=='draw'||!e.isPrimary)return;svg.setPointerCapture(e.pointerId);pts=[pos(e)];line=document.createElementNS(ns,'polyline');line.setAttribute('fill','none');line.setAttribute('stroke','#e0245e');line.setAttribute('stroke-width','3');svg.append(line)};
+ svg.onpointerdown=e=>{if(mode!=='draw'||!e.isPrimary||pinch)return;svg.setPointerCapture(e.pointerId);pts=[pos(e)];line=document.createElementNS(ns,'polyline');line.setAttribute('fill','none');line.setAttribute('stroke','#e0245e');line.setAttribute('stroke-width','3');svg.append(line)};
  svg.onpointermove=e=>{if(pts){pts.push(pos(e));line.setAttribute('points',pts.join(' '))}};
  svg.onpointercancel=()=>{pts=null;line?.remove()};
  svg.onpointerup=()=>{if(!pts)return;const xs=pts.map(p=>p[0]),ys=pts.map(p=>p[1]),x=(Math.min(...xs)+Math.max(...xs))/2,y=(Math.min(...ys)+Math.max(...ys))/2,r=Math.max((Math.max(...xs)-Math.min(...xs))/2,(Math.max(...ys)-Math.min(...ys))/2);pts=null;
-  const pt={id:uid(),label:nextLabel(),page,x,y,r:r<8?22:r,zone:'',notes:'',done:false,els:[]};P.points.push(pt);save();sel=pt.id;markers();sheet()};
- svg.onclick=e=>{if(mode!=='move')return;const g=e.target.closest('g[data-id]');if(g){sel=g.dataset.id;sheet()}}}
+  const pt={id:uid(),label:nextLabel(),page,x,y,r:r<8?34:r,zone:'',notes:'',done:false,els:[]};P.points.push(pt);save();sel=pt.id;markers();sheet()};
+ svg.onclick=e=>{if(mode!=='move'||Date.now()-pinched<400)return;const g=e.target.closest('g[data-id]');if(g){sel=g.dataset.id;sheet()}}}
 function nextLabel(){const used=new Set(P.points.map(p=>p.label));for(let i=0;;i++){const l=(i>=26?String.fromCharCode(64+Math.floor(i/26)):'')+String.fromCharCode(65+i%26);if(!used.has(l))return l}}
 
 /* scheda punto */
@@ -121,7 +137,7 @@ async function report(){const {jsPDF}=window.jspdf,doc=new jsPDF({unit:'mm',form
  const table=(title,head,body)=>{if(!body.length)return;doc.addPage('a4','landscape');doc.setFontSize(14);doc.text(title,14,14);doc.autoTable({startY:18,head:[head],body:body.map(r=>r.map(clean)),styles:{fontSize:9,cellPadding:2,overflow:'linebreak'},headStyles:{fillColor:[31,95,191]}})};
  if(pdf)for(let n=1;n<=pdf.numPages;n++){const pg=await pdf.getPage(n),b=pg.getViewport({scale:1}),s=Math.min(2600/b.width,Math.sqrt(8e6/(b.width*b.height))),vp=pg.getViewport({scale:s}),c=document.createElement('canvas');c.width=vp.width;c.height=vp.height;const g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);await pg.render({canvasContext:g,viewport:vp}).promise;
   const k=c.width/1000;for(const p of P.points.filter(p=>p.page===n)){g.strokeStyle='#e0245e';g.lineWidth=2.5*k;g.beginPath();g.arc(p.x*k,p.y*k,p.r*k,0,7);g.stroke();g.font=`700 ${22*k}px sans-serif`;g.lineWidth=4*k;g.strokeStyle='#fff';g.strokeText(p.label,(p.x-p.r)*k,(p.y-p.r)*k);g.fillStyle='#e0245e';g.fillText(p.label,(p.x-p.r)*k,(p.y-p.r)*k);
-    [...new Set(p.els.map(e=>e.type))].forEach((t,i)=>{g.save();g.translate((p.x-p.r+i*22)*k,(p.y+p.r)*k);drawIcon(g,t,20*k);g.restore()})}
+    layout(p).forEach(i=>{g.save();g.translate(i.x*k,i.y*k);drawIcon(g,i.type,(i.s-2)*k);g.restore()})}
   const land=c.width>c.height;doc.addPage('a4',land?'landscape':'portrait');const W=land?297:210,H=land?210:297,r=Math.min((W-16)/c.width,(H-24)/c.height);doc.setFontSize(10);doc.text(clean(`${P.name} - tavola ${n}   |   Legenda: fulmine driver, lampadina LED, lucchetto serratura, onde lettore, chip centralina`),8,9);doc.addImage(c.toDataURL('image/jpeg',.85),'JPEG',8,14,c.width*r,c.height*r)}
  const sorted=P.points.slice().sort((a,b)=>a.label.localeCompare(b.label,'it',{numeric:true}));
  const detail=e=>{const d=all().find(x=>x.e.id===e.driver);return[e.type==='led'&&`${e.feed==='i'?fmt(num(e.mA))+' mA':'24 V'}, ${num(e.w)} W${num(e.m)?'/m x '+fmt(num(e.m))+' m':''}, ${e.k||'?'} K`,e.type==='led'&&`driver ${d?driverName(d.pt,d.e):'?'}`,e.type==='driver'&&(e.feed==='i'?fmt(num(e.mA))+' mA':fmt(num(e.power))+' W'),e.type==='driver'&&driverInfo(e),e.dali&&'DALI',e.emergency&&'Emergenza: '+e.emergency,e.access&&'Accesso: '+e.access].filter(Boolean).join('; ')};
@@ -155,7 +171,7 @@ document.addEventListener('click',async ev=>{const b=ev.target.closest('button[d
  else if(a==='open')openProject(id);
  else if(a==='tab'){tab=v;sel=null;armed='';sheet();render()}
  else if(a==='mode'){mode=v;render()}
- else if(a==='zoom'){zoom=Math.min(5,Math.max(1,zoom*(v>0?1.4:1/1.4)));drawPlan()}
+ else if(a==='zoom'){const box=$('#plan'),r=box.getBoundingClientRect();setZoom(zoom*(v>0?1.4:1/1.4),r.left+r.width/2,r.top+r.height/2);drawPlan()}
  else if(a==='page'){page=Math.min(pdf.numPages,Math.max(1,page+ +v));render()}
  else if(a==='point'){sel=id;sheet()}
  else if(a==='close'){sel=null;armed='';sheet();render()}
