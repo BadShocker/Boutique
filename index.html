@@ -51,7 +51,7 @@ h1{font-size:28px}
 button{background:#1a2331;transition:transform .12s,border-color .2s}button:active{transform:scale(.96)}
 button.main{background:linear-gradient(135deg,#ffd28a,#ffab33);box-shadow:0 6px 22px #ffab3355;border:0}
 .lock,.light,.ord,.vets{border-top:1px solid var(--line)}
-.lock:before,.light:before,.ord:before,.vets:before,.ref:before{content:"";position:absolute;top:-1px;left:18px;right:18px;height:3px;border-radius:3px;background:var(--c);box-shadow:0 0 16px 2px var(--c)}
+.lock:before,.light:before,.ord:before,.vets:before,.mats:before,.ref:before{content:"";position:absolute;top:-1px;left:18px;right:18px;height:3px;border-radius:3px;background:var(--c);box-shadow:0 0 16px 2px var(--c)}
 #app.anim .card:before{animation:on .9s ease both}
 .lock{--c:var(--lock)}.light{--c:var(--k,var(--led))}.ord{--c:var(--ok)}.vets{--c:#c9a7ff;grid-area:vet}.ref{--c:#f4f1ea}
 .light{background:radial-gradient(120% 70% at 50% 0,color-mix(in srgb,var(--k,#ffb547) 22%,transparent),transparent 70%),linear-gradient(165deg,#1b2432,#111722)}
@@ -94,6 +94,11 @@ input[type=checkbox]{width:22px;min-height:22px;vertical-align:middle;margin-rig
 select{appearance:none;-webkit-appearance:none}
 .dali{display:inline-block;background:#ffd54a;color:#221a00;font-weight:900;letter-spacing:.18em;font-size:22px;border-radius:12px;padding:8px 14px 8px 18px;box-shadow:0 0 22px #ffd54a99}
 .tools .dali{background:#ffd54a;padding:8px 14px 8px 18px}
+.home{grid-template-areas:"ref lock" "light plan" "ord plan" "vet vet" "mats mats";grid-template-rows:auto minmax(300px,1fr) auto auto auto;min-height:0}
+.vets{grid-area:vet}.mats{grid-area:mats;--c:var(--led)}#thumb{min-height:400px}
+.vrow{display:flex;gap:12px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}.vrow b{font-size:17px}
+.dr button{position:relative}.dr em{font-style:normal;font-size:11px;font-weight:700}.dr button.full{opacity:.45}.dr button.over em{color:var(--red)}
+#target{width:auto;max-width:260px;min-height:44px;margin-left:auto}
 </style></head><body>
 <div id="app"></div>
 <script>/**
@@ -180,16 +185,26 @@ function pack(cols,max,readers){
 function compute(p){
  const vet=p.vet||[],lines=new Map(),warn=[],groups=new Map();
  const add=(k,d,q,extra)=>{if(!(q>0))return;const l=lines.get(k)||{k,d,q:0,...extra};l.q+=q;lines.set(k,l)};
- let missing=0,far=0;
+ let missing=0,far=0,nled=0;const temps=new Map(),tv=p.tv||'4000 K',tp=p.tp||'3500 K';
  for(const v of vet){
-  for(const s of v.strips){const len=Number(String(s.len).replace(',','.'));if(!(len>0)){missing++;continue}
-   add(`s|${v.kind}|${len}|${p.tv}`,`${v.kind} ${String(len).replace('.',',')} cm${p.tv?' · '+p.tv:''}`,1,{len,led:true})}
+  const temp=v.kind==='Barra LED'?tp:tv;
+  for(const s of v.strips){nled++;const len=Number(String(s.len).replace(',','.'));if(!(len>0)){missing++;continue}
+   if(!temps.has(temp))temps.set(temp,new Map());const m=temps.get(temp),k=v.kind+'|'+len;
+   const c=m.get(k)||{kind:v.kind,len,q:0};c.q++;m.set(k,c)}
   far+=Number(v.faretti)||0;
   for(const x of v.extras||[])if(x.d.trim())add('x|'+x.d.trim().toLowerCase(),x.d.trim(),Number(x.q)||0);
   const g=v.group||v.id;if(!groups.has(g))groups.set(g,{name:v.group?'Gruppo '+v.group:v.name,id:g,cols:[]});
   groups.get(g).cols.push(...locks(v));
  }
- add('far',`Faretto 24 V${p.tv?' · '+p.tv:''}`,far);
+  const strips=[...temps].sort().map(([temp,m])=>{
+  const cuts=[...m.values()].sort((a,b)=>b.len-a.len),rolls=[];
+  for(const c of cuts)for(let i=0;i<c.q;i++){
+   if(c.len>2500){warn.push(`Un segmento da ${c.len} cm supera il rotolo da 25 m: controlla la misura.`);continue}
+   const j=rolls.findIndex(free=>free>=c.len-1e-6);j<0?rolls.push(2500-c.len):rolls[j]-=c.len}
+  add('roll|'+temp,`Rotolo strip LED 25 m · ${temp}`,rolls.length);
+  return{temp,cuts,rolls:rolls.length,m:sum(cuts.map(c=>c.len*c.q))/100};
+ });
+ add('far',`Faretto 24 V · ${tv}`,far);
  const info=[];let nl=0,nr=0;
  for(const g of groups.values()){
   if(!g.cols.length)continue;
@@ -208,8 +223,9 @@ function compute(p){
  add('lock','Serratura elettronica'+br,nl);add('read','Lettore'+br,nr);
  if(nl&&!['Häfele','Memolock'].includes(p.brand))warn.push('Centraline e alimentatori li calcolo solo per Häfele e Memolock.');
  if(missing)warn.push(`Misure LED mancanti: ${missing}. Non sono nel totale.`);
- if(!p.tv&&vet.length)warn.push('Manca la temperatura LED delle vetrine (Modifica dati).');
- return{lines:[...lines.values()],info,warn,far};
+  const known=['Häfele','Memolock'].includes(p.brand);
+ const quota={led:nled,far,ser:nl,let:nr,cen:known?sum(info.map(g=>g.c)):Infinity,ali:known?sum(info.map(g=>g.a)):Infinity};
+ return{lines:[...lines.values()],info,warn,far,strips,quota};
 }
 function toOrders(p,lines){
  const keep=p.orders.filter(o=>!o.k||o.s!=='da'),fresh=[];let extra=[];
@@ -236,7 +252,7 @@ async function catalog(){
 
 /* campi comuni a modello e vetrina */
 function fields(v,isModel){
- return `<label>Tipo di LED</label><div class="chips">${['Strip LED','Barra LED'].map(k=>chip('data-kind',k,v.kind,k)).join('')}</div>
+ return `<label>Tipo di LED</label><div class="chips">${[['Strip LED','Ponte / strip'],['Barra LED','Barra (perimetrale)']].map(([k,n])=>chip('data-kind',k,v.kind,n)).join('')}</div>
  <label>${isModel?'Strip o barre (nome di ciascuna)':'Strip o barre: lunghezza in cm'}</label>
  ${v.strips.map((s,i)=>isModel?`<div class="fs" style="grid-template-columns:1fr 46px"><input data-sn="${i}" value="${esc(s)}"><button class="del" data-srm="${i}">✕</button></div>`
   :`<div class="two" style="grid-template-columns:1fr 110px 46px"><input data-sn="${i}" value="${esc(s.label)}"><input data-sl="${i}" inputmode="decimal" placeholder="cm" value="${esc(s.len)}"><button class="del" data-srm="${i}">✕</button></div><p class="hint" data-h="${i}"></p>`).join('')}
@@ -301,7 +317,8 @@ async function vetrine(p){
  on('[data-v]',e=>piece(p,e.dataset.v));
 }
 
-async function piece(p,id){
+async function piece(p,id,from){
+ const goBack=()=>from==='home'?home(p.id):vetrine(p);
  const c=await cat(),v=p.vet.find(v=>v.id===id),m=c.find(m=>m.id===v.tid);let timer;
  const keep=()=>{clearTimeout(timer);timer=setTimeout(()=>save(p),300)};
  const flush=()=>{clearTimeout(timer);return save(p)};
@@ -312,27 +329,28 @@ async function piece(p,id){
   ${v.bank?`<label>Lunghezza del banco in cm</label><input id="len" inputmode="decimal" value="${esc(v.length)}">`:''}
   ${fields(v,false)}<button class="main" id="ok" style="width:100%;margin-top:18px">Fatto</button></div>
   <div class="bar" style="margin-top:14px"><button id="dup">Duplica</button><span class="sp"></span><button class="del" id="kill">Togli dal progetto</button></div>`;
-  $('#back').onclick=$('#ok').onclick=async()=>{await flush();vetrine(p)};
+  $('#back').onclick=$('#ok').onclick=async()=>{await flush();goBack()};
   $('#name').oninput=e=>v.name=e.target.value;if($('#len'))$('#len').oninput=e=>{v.length=e.target.value;hints(v)};
   on('[data-g]',e=>{v.group=e.dataset.g;draw()});on('[data-z]',e=>show(m.photos[e.dataset.z]));
   bind(v,false,draw);hints(v);
   const box=$('#box');box.oninput=box.onclick=keep;
-  $('#dup').onclick=async()=>{const d=structuredClone(v);d.id=uid();const base=v.name.replace(/ \d+$/,'');let n=1;while(p.vet.some(x=>x.name===base+' '+n))n++;d.name=base+' '+n;p.vet.push(d);await flush();piece(p,d.id)};
-  $('#kill').onclick=async()=>{if(!confirm('Togliere “'+v.name+'” dal progetto?'))return;p.vet=p.vet.filter(x=>x!==v);await flush();vetrine(p)};
+  $('#dup').onclick=async()=>{const d=structuredClone(v);d.id=uid();const base=v.name.replace(/ \d+$/,'');let n=1;while(p.vet.some(x=>x.name===base+' '+n))n++;d.name=base+' '+n;p.vet.push(d);await flush();piece(p,d.id,from)};
+  $('#kill').onclick=async()=>{if(!confirm('Togliere “'+v.name+'” dal progetto?'))return;p.vet=p.vet.filter(x=>x!==v);await flush();goBack()};
   scrollTo(0,y)};
  draw();scrollTo(0,0);
 }
 
+const it=n=>(+n.toFixed(2)).toLocaleString('it-IT');
 function material(p){
  anim();
- const r=compute(p),k=KCOL[p.tv]||'#ffb547';
- const led=r.lines.filter(l=>l.led).sort((a,b)=>b.len-a.len),rest=r.lines.filter(l=>!l.led),max=Math.max(1,...led.map(l=>l.len));
+ const r=compute(p);
+ const rest=r.lines;
  const fw=Number(String(p.fw||'').replace(',','.'))||0;
  app.innerHTML=bar('Materiale',dali(p))+r.warn.map(w=>`<div class="card warn">${esc(w)}</div>`).join('')+
- (led.length?`<h3>Tagli LED</h3><div class="card" style="--k:${k}">${led.map(l=>`<div style="margin-bottom:10px"><div class="row" style="border:0;padding:0"><span>${esc(l.d)}</span><b>× ${l.q}</b></div><div class="strip" style="width:${Math.max(6,l.len/max*97)}%"></div></div>`).join('')}<div class="row" style="border-top:1px solid var(--line)"><span>Totale metri</span><b>${(sum(led.map(l=>l.len*l.q))/100).toLocaleString('it-IT')} m</b></div></div>`:'')+
+ r.strips.map(s=>{const max=Math.max(...s.cuts.map(c=>c.len));return`<h3>Strip LED ${esc(s.temp)}</h3><div class="card" style="--k:${KCOL[s.temp]||'#ffb547'}"><div class="row"><span>Da ordinare: <b>${it(s.m)} m</b></span><b>${s.rolls} × rotolo 25 m</b></div><p class="hint" style="margin-top:8px">Tagli da fare</p>${s.cuts.map(c=>`<div style="margin-bottom:10px"><div class="row" style="border:0;padding:0"><span>${c.kind==='Barra LED'?'Barra':'Ponte'} ${it(c.len)} cm</span><b>× ${c.q}</b></div><div class="strip" style="width:${Math.max(6,c.len/max*97)}%"></div></div>`).join('')}</div>`}).join('')+
  (r.far?`<h3>Faretti</h3><div class="card"><label style="margin-top:0">Watt di un faretto</label><input id="fw" inputmode="decimal" value="${esc(p.fw||'')}"><div class="row"><span>Potenza totale (${r.far} faretti)</span><b id="tot">${fw?(fw*r.far).toLocaleString('it-IT')+' W':'—'}</b></div></div>`:'')+
  (r.info.length?`<h3>Centraline per gruppo</h3><div class="list">${r.info.map(g=>`<div class="card"><b>${esc(g.name)}</b><div class="mute">Serrature: ${g.L} · Lettori: ${g.R}</div>${g.c?`<div>${g.c} × ${esc(g.model)} · ${g.a} alim.</div>`:''}${g.single?`<div class="chips" style="margin-top:8px">${chip('data-mini',g.id,(p.four||{})[g.id]?'':g.id,'Air2mini')}${chip('data-four',g.id,(p.four||{})[g.id]?g.id:'','Air2four')}</div>`:''}</div>`).join('')}</div>`:'')+
- (rest.length?`<h3>Totale pezzi</h3><div class="card">${rest.map(l=>`<div class="row"><span>${esc(l.d)}</span><b>× ${l.q}</b></div>`).join('')}</div>`:'')+
+ (rest.length?`<h3>Totale da ordinare</h3><div class="card">${rest.map(l=>`<div class="row"><span>${esc(l.d)}</span><b>× ${l.q}</b></div>`).join('')}</div>`:'')+
  (r.lines.length?'<button class="main" id="send" style="width:100%;margin-top:16px">Passa in “Da ordinare”</button>':'<div class="card mute">Aggiungi delle vetrine per vedere il materiale.</div>');
  $('#back').onclick=()=>vetrine(p);
  if($('#fw'))$('#fw').oninput=e=>{p.fw=e.target.value;const n=Number(p.fw.replace(',','.'));$('#tot').textContent=n?(n*r.far).toLocaleString('it-IT')+' W':'—';save(p)};
@@ -374,15 +392,15 @@ async function restore(f){
 }
 
 function form(old){
- const p=old?structuredClone(old):{id:uid(),name:'',fs:[],vet:[],brand:'',tp:'',tv:'',dali:null,orders:[]};
+ const p=old?structuredClone(old):{id:uid(),name:'',fs:[],vet:[],brand:'',tp:'3500 K',tv:'4000 K',dali:null,orders:[]};
  let custom=p.brand&&!BRANDS.includes(p.brand);
  const chips=(k,opts)=>`<div class="chips">${opts.map(([v,t])=>`<button type="button" data-k="${k}" data-v="${v}" class="${String(p[k])===String(v)?'on':''}">${t}</button>`).join('')}</div>`;
  const draw=()=>{
   app.innerHTML=`<div class="bar"><button id="back">‹ Annulla</button><h1>${old?'Modifica':'Nuovo progetto'}</h1></div><div class="card">
   <label>Nome o riferimento del progetto</label><input id="name" value="${esc(p.name)}">
   <label>Marchio serrature elettroniche</label><div class="chips">${[...BRANDS,'Altro'].map(b=>`<button data-brand="${b}" class="${(b==='Altro'?custom:p.brand===b)?'on':''}">${b}</button>`).join('')}</div>${custom?`<input id="brand" style="margin-top:6px" placeholder="Nome del marchio" value="${esc(p.brand)}">`:''}
-  <label>Temperatura LED perimetrali</label>${chips('tp',TEMPS.map(t=>[t,t]))}
-  <label>Temperatura LED vetrine</label>${chips('tv',TEMPS.map(t=>[t,t]))}
+  <label>Temperatura LED perimetrali (barre)</label>${chips('tp',TEMPS.map(t=>[t,t]))}
+  <label>Temperatura LED ponti e faretti</label>${chips('tv',TEMPS.map(t=>[t,t]))}
   <label>Sistema DALI</label>${chips('dali',[[true,'Sì'],[false,'No']])}
   <button class="main" id="ok" style="width:100%;margin-top:20px">${old?'Salva':'Crea progetto'}</button></div>
   ${old?'<button class="del" id="kill" style="margin-top:14px">Elimina progetto</button>':''}`;
@@ -401,18 +419,21 @@ const loadDoc=buf=>pdfjsLib.getDocument({data:new Uint8Array(buf.slice(0)),isEva
 async function home(id){
  anim();
  const p=await get(id);if(!p)return list();
- const buf=await getPdf(id);
+ p.tp=p.tp||'3500 K';p.tv=p.tv||'4000 K';
+ const buf=await getPdf(id),mt=compute(p),models=await cat(),vet=p.vet||[];
+ const over=Object.entries(mt.quota).filter(([k,n])=>(p.marks||[]).filter(m=>m.kind===k).length>n).map(([k])=>KINDS[k][0]);
  app.innerHTML=`<div class="bar"><button id="back">‹ Progetti</button><span class="sp"></span>${dali(p)}<span class="sp"></span><button id="edit">Modifica dati</button></div>
  <div class="home">
  <div class="card tap ref"><h2>Progetto</h2><div class="big name">${esc(p.name)}</div></div>
  <div class="card tap lock"><h2>Serrature elettroniche</h2><div class="big">${esc(p.brand||'Da definire')}</div></div>
  <div class="card tap light" style="--k:${KCOL[p.tv]||'#ffb547'}"><h2>Illuminazione</h2><div class="mute">Perimetrali</div><div class="big"><i class="k" style="color:${KCOL[p.tp]||'#555'}"></i>${esc(p.tp||'—')}</div><div class="mute" style="margin-top:12px">Vetrine</div><div class="big"><i class="k" style="color:${KCOL[p.tv]||'#555'}"></i>${esc(p.tv||'—')}</div><div class="mute" style="margin-top:12px">DALI</div><div class="big">${p.dali==null?'—':p.dali?'Sì':'No'}</div></div>
- <div class="card tap vets" id="vets"><h2>Vetrine ›</h2><div class="big">${(p.vet||[]).length}</div><div class="mute">Serrature: ${sum((p.vet||[]).map(v=>sum(locks(v))))}</div></div>
  <div class="card tap ord" id="ord"><h2>Ordini ›</h2>${STATES.map(([k,n,c])=>`<div class="row"><span>${n}</span><b style="color:${c}">${p.orders.filter(o=>o.s===k).length}</b></div>`).join('')}</div>
- <div class="card plan"><h2>Pianta progetto</h2><div id="thumb" class="tap">${buf?'Carico…':'Tocca per caricare<br>il PDF della pianta'}</div>${buf?'<button id="change" style="margin-top:10px">Sostituisci PDF</button>':''}<input type="file" id="pdf" accept="application/pdf,.pdf" hidden></div></div>`;
+ <div class="card plan"><h2>Pianta progetto</h2><div id="thumb" class="tap">${buf?'Carico…':'Tocca per caricare<br>il PDF della pianta'}</div>${buf?'<button id="change" style="margin-top:10px">Sostituisci PDF</button>':''}<input type="file" id="pdf" accept="application/pdf,.pdf" hidden></div>
+ <div class="card vets"><h2>Vetrine installate · ${vet.length}</h2>${vet.map(v=>{const m=models.find(m=>m.id===v.tid);return`<div class="vrow tap" data-v="${v.id}">${m&&m.photos[0]?`<img class="ph" src="${m.photos[0]}" alt="">`:ico(v.shape)}<div><b>${esc(v.name)}</b><div class="mute">${v.group?'Gruppo '+esc(v.group):'Isolata'} · Serrature: ${sum(locks(v))} · LED: ${v.strips.length}${Number(v.faretti)?' · Faretti: '+esc(v.faretti):''}</div></div><span class="sp"></span><span class="mute">›</span></div>`}).join('')}<button class="main" id="vets" style="width:100%;margin-top:10px">+ Aggiungi vetrina</button></div>
+ <div class="card tap mats" id="mats"><h2>Conto materiale ›</h2>${mt.strips.map(s=>`<div class="row"><span><i class="k" style="color:${KCOL[s.temp]||'#ffb547'}"></i>Strip LED ${esc(s.temp)}</span><b>${it(s.m)} m · rotoli: ${s.rolls}</b></div>`).join('')}${mt.lines.filter(l=>!l.k.startsWith('roll|')).map(l=>`<div class="row"><span>${esc(l.d)}</span><b>× ${l.q}</b></div>`).join('')||(mt.strips.length?'':'<div class="mute">Aggiungi le vetrine per vedere il conto.</div>')}${mt.warn.map(w=>`<p class="hint" style="color:var(--red)">${esc(w)}</p>`).join('')}${over.length?`<p class="hint" style="color:var(--red)">Sulla pianta ci sono più icone del previsto: ${over.join(', ')}.</p>`:''}</div></div>`;
  $('#back').onclick=list;
  app.querySelectorAll('#edit,.ref,.lock,.light').forEach(e=>e.onclick=()=>form(p));
- $('#ord').onclick=()=>orders(p);$('#vets').onclick=()=>vetrine(p);
+ $('#ord').onclick=()=>orders(p);$('#vets').onclick=()=>vetrine(p);$('#mats').onclick=()=>material(p);on('[data-v]',e=>piece(p,e.dataset.v,'home'));
  $('#thumb').onclick=()=>buf?viewer(p,buf):$('#pdf').click();
  if(buf)$('#change').onclick=()=>{if(!(p.marks||[]).length||confirm('Sulla pianta ci sono icone e segni. Con un PDF diverso potrebbero non combaciare più. Sostituisco?'))$('#pdf').click()};
  $('#pdf').onchange=async e=>{const f=e.target.files[0];if(!f)return;
@@ -439,7 +460,8 @@ function orders(p){
 }
 
 const KINDS={
- led:['LED','L','#f59e0b','M12 3a6 6 0 0 0-3 11v3h6v-3a6 6 0 0 0-3-11zM9 20h6'],
+ led:['Strip LED','L','#d97706','M2 8h20v8H2zM6 11v2M10 11v2M14 11v2M18 11v2'],
+ far:['Faretto','F','#db2777','M8 3h8l2 8H6zM8 15l-2 5M12 15v6M16 15l2 5'],
  drv:['Driver','D','#8b5cf6','M5 6h14v12H5zM8 2v4M16 2v4M8 18v4M16 18v4M13 8l-3 5h4l-3 4'],
  ser:['Serratura','S','#0284c7','M6 11h12v9H6zM8.500 11V8a3.500 3.500 0 0 1 7 0v3M12 14v3'],
  let:['Lettore','R','#0d9488','M7 3h7v18H7zM17 8a6 6 0 0 1 0 8M20 5a11 11 0 0 1 0 14'],
@@ -471,12 +493,16 @@ async function viewer(p,buf){
  <div class="ui" id="layers" hidden></div><div class="ui" id="sheet" hidden></div>
  <div class="ui dock"><div class="dr">${'<button data-t="move"><b>✥</b><small>Sposta</small></button>'+Object.entries(KINDS).map(([k,v])=>`<button data-t="${k}" style="--c:${v[2]}">${icon(k)}<small>${v[0]}</small></button>`).join('')}</div>
  <div class="dr">${[['pen','✎','Mano libera'],['line','╱','Linea'],['circle','◯','Cerchio'],['erase','⌫','Gomma']].map(([k,i,n])=>`<button data-t="${k}"><b>${i}</b><small>${n}</small></button>`).join('')}${INK.map(c=>`<button class="col" data-c="${c}" style="--c:${c}" aria-label="Colore"></button>`).join('')}<button id="undo"><b>↶</b><small>Annulla</small></button></div>
- <div class="dr"><button id="prev">‹</button><span id="n"></span><button id="next">›</button><button id="fit">Adatta</button><span id="help"></span></div></div>`;
+ <div class="dr"><button id="prev">‹</button><span id="n"></span><button id="next">›</button><button id="fit">Adatta</button><select id="target" hidden></select><span id="help"></span></div></div>`;
  document.body.append(el);document.body.style.overflow='hidden';
  const q=s=>el.querySelector(s),[base,sharp]=el.querySelectorAll('canvas'),ov=q('#ov'),G=ov.firstElementChild,doc=await loadDoc(buf),dpr=Math.min(devicePixelRatio||1,2);
  p.marks=p.marks||[];
  let n=1,pg,w,h,z=1,x=0,y=0,fitZ=1,task,timer,bs=1,seq=0,tool='move',color=INK[0],act=null,pen=false,last=0,sel=null;
  const hidden=new Set(),history=[];
+ const quota=compute(p).quota,max=k=>quota[k]??Infinity,used=k=>p.marks.filter(m=>m.kind===k).length;
+ const NEED={led:v=>v.strips.length,far:v=>Number(v.faretti)||0,ser:v=>sum(locks(v)),let:v=>locks(v).length};
+ let target='';
+ const left=(v,k)=>NEED[k](v)-p.marks.filter(m=>m.kind===k&&m.vet===v.id).length;
  const snap=()=>{history.push(JSON.stringify(p.marks));if(history.length>60)history.shift()};
  const keep=()=>save(p).catch(()=>alert('Non riesco a salvare: spazio esaurito?'));
  const cat_=m=>m.type==='icon'?m.kind:'ink';
@@ -491,7 +517,14 @@ async function viewer(p,buf){
  function ui(){
   el.querySelectorAll('[data-t]').forEach(b=>b.classList.toggle('on',b.dataset.t===tool));
   el.querySelectorAll('[data-c]').forEach(b=>b.classList.toggle('on',b.dataset.c===color));
-  q('#help').textContent=KINDS[tool]?'Tocca la pianta per inserire':tool==='move'?'Tocca un’icona per i dettagli':tool==='erase'?'Passa su ciò che vuoi cancellare':'Disegna · due dita per spostare';
+  el.querySelectorAll('.dr [data-t]').forEach(b=>{const k=b.dataset.t;if(!KINDS[k])return;
+   let e=b.querySelector('em');if(!e){e=document.createElement('em');b.append(e)}
+   const m=max(k),c=used(k);e.textContent=m===Infinity?(c||''):c+'/'+m;b.classList.toggle('full',c>=m);b.classList.toggle('over',c>m)});
+  const open=NEED[tool]?(p.vet||[]).filter(v=>left(v,tool)>0):[],s=q('#target'),full=KINDS[tool]&&used(tool)>=max(tool);
+  if(!open.some(v=>v.id===target))target=open.length?open[0].id:'';
+  s.hidden=!open.length||full;s.innerHTML=open.map(v=>`<option value="${v.id}" ${v.id===target?'selected':''}>${esc(v.name)} · mancano ${left(v,tool)}</option>`).join('');
+  q('#help').hidden=!s.hidden;
+  q('#help').textContent=KINDS[tool]?(!full?'Tocca la pianta per inserire':max(tool)?'Tutte posizionate':'Non previste nelle vetrine'):tool==='move'?'Tocca un’icona per i dettagli':tool==='erase'?'Passa su ciò che vuoi cancellare':'Disegna · due dita per spostare';
   q('#undo').disabled=!history.length;
  }
  const stop=()=>{clearTimeout(timer);seq++;task&&task.cancel();sharp.style.display='none'};
@@ -521,7 +554,7 @@ async function viewer(p,buf){
   if(m.type==='circle'){const[c,e]=m.pts;return Math.abs(Math.hypot(a[0]-c[0],a[1]-c[1])-Math.hypot(e[0]-c[0],e[1]-c[1]))<d}
   return m.pts.some((b,i)=>seg(a,b,m.pts[i+1]||b)<d);
  }
- function erase(a){const gone=visible().filter(m=>touches(m,a));if(!gone.length)return;if(!act.done){snap();act.done=true}p.marks=p.marks.filter(m=>!gone.includes(m));marks()}
+ function erase(a){const gone=visible().filter(m=>touches(m,a));if(!gone.length)return;if(!act.done){snap();act.done=true}p.marks=p.marks.filter(m=>!gone.includes(m));marks();ui()}
  function close(){sel=null;q('#sheet').hidden=true}
  function open_(m){
   sel=m;const s=q('#sheet'),K=KINDS[m.kind];let edited=false;const once=()=>{if(!edited){snap();edited=true;ui()}};
@@ -529,7 +562,7 @@ async function viewer(p,buf){
   <label>Codice</label><input id="code" value="${esc(m.code)}"><label>Vetrina collegata</label><select id="vet"><option value="">Nessuna</option>${(p.vet||[]).map(v=>`<option value="${v.id}" ${v.id===m.vet?'selected':''}>${esc(v.name)}</option>`).join('')}</select>
   <label>${m.kind==='eme'?'Come si aziona l’apertura di emergenza':'Nota'}</label><textarea id="note">${esc(m.note)}</textarea><button class="del" id="rm" style="margin-top:8px">Elimina icona</button>`;
   s.querySelector('#code').oninput=e=>{once();m.code=e.target.value;marks();keep()};
-  s.querySelector('#vet').onchange=e=>{once();m.vet=e.target.value;keep()};
+  s.querySelector('#vet').onchange=e=>{once();m.vet=e.target.value;ui();keep()};
   s.querySelector('#note').oninput=e=>{once();m.note=e.target.value;keep()};
   s.querySelector('#ok').onclick=()=>{close();marks()};
   s.querySelector('#rm').onclick=()=>{snap();p.marks=p.marks.filter(o=>o!==m);close();marks();ui();keep()};
@@ -573,9 +606,9 @@ async function viewer(p,buf){
   else if(d.erase){if(d.done)keep()}
   else if(d.moving){d.moved?keep():open_(d.moving)}
   else if(!d.moved){
-   if(KINDS[tool]&&d.a[0]>=0&&d.a[1]>=0&&d.a[0]<=w&&d.a[1]<=h){
+   if(KINDS[tool]&&used(tool)<max(tool)&&d.a[0]>=0&&d.a[1]>=0&&d.a[0]<=w&&d.a[1]<=h){
     const pre=KINDS[tool][1],num=Math.max(0,...p.marks.filter(m=>m.kind===tool).map(m=>parseInt(String(m.code).slice(1))||0))+1;
-    snap();hidden.delete(tool);p.marks.push({id:uid(),pg:n,type:'icon',kind:tool,x:d.a[0],y:d.a[1],code:pre+num,vet:'',note:''});marks();keep()}
+    snap();hidden.delete(tool);p.marks.push({id:uid(),pg:n,type:'icon',kind:tool,x:d.a[0],y:d.a[1],code:pre+num,vet:NEED[tool]?target:'',note:''});marks();keep()}
    else if(tool==='move'){const now=Date.now();if(now-last<300){z>fitZ*1.5?fit():(zoom(e.clientX,e.clientY,3),apply())}last=now}
   }
   ui();
@@ -584,6 +617,7 @@ async function viewer(p,buf){
  el.onwheel=e=>{if(e.target.closest('.ui'))return;e.preventDefault();zoom(e.clientX,e.clientY,Math.exp(-e.deltaY/300));apply()};
  el.querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>{tool=b.dataset.t;close();marks();ui()});
  el.querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>{color=b.dataset.c;if(!['pen','line','circle'].includes(tool))tool='pen';ui()});
+ q('#target').onchange=e=>target=e.target.value;
  q('#undo').onclick=()=>{if(!history.length)return;p.marks=JSON.parse(history.pop());close();marks();ui();keep()};
  function layers(){
   const s=q('#layers');s.innerHTML='<b>Mostra sulla pianta</b>'+[...Object.entries(KINDS).map(([k,v])=>[k,v[0]]),['ink','Segni a mano']].map(([k,t])=>`<button data-l="${k}" class="${hidden.has(k)?'':'on'}">${t}<span>${p.marks.filter(m=>cat_(m)===k&&m.pg===n).length}</span></button>`).join('');
